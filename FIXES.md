@@ -147,6 +147,45 @@ Without server access, an empty `index.php` in the folder (`<?php // Silence is 
 **✗ The hidden login is revealed** (a variant shows the form, a redirect leads to it, a page links to it):
 - variants such as `/wp-admin/x` or `/wp-login.php/x`: check the hide-login plugin settings (some have an option for what `wp-admin` does for visitors: choose 404), or try another plugin;
 - a link in a page or in the theme: remove it (menus, widgets, footer, "Log in" blocks). The script lists the pages.
+- `/wp-admin/install.php` leads to it: on an installed site it answers without a login with "Already installed" and a **Log In** link built by WordPress, which a hide-login plugin loaded there (a must-use plugin, for example) rewrites to the new address. It is needed only to install WordPress: answer 404 in the server (Apache, LiteSpeed):
+
+```apache
+RewriteEngine On
+RewriteRule ^wp-admin/install\.php(/|$) - [R=404,L]   # (/|$): also /install.php/anything
+```
+
+nginx:
+
+```nginx
+location ~ ^/wp-admin/install\.php(/|$) { return 404; }
+```
+
+- `/wp-signup.php` or `/wp-activate.php` leads to it: on a single site (not multisite) WordPress uses them only to redirect to the registration page, and hide-login plugins move that page to the new address, so the redirect hands it out. Not every plugin blocks them. Answer 404 there, in the server (Apache, LiteSpeed):
+
+```apache
+# Single site only: on a multisite these are the real signup and activation pages.
+RewriteEngine On
+RewriteRule ^wp-(signup|activate)\.php(/|$) - [R=404,L]
+```
+
+nginx:
+
+```nginx
+location ~ ^/wp-(signup|activate)\.php(/|$) { return 404; }   # single site only
+```
+
+or in WordPress, as a snippet (it runs before their redirect):
+
+```php
+add_action( 'init', function () {
+	$file = basename( (string) ( $_SERVER['SCRIPT_FILENAME'] ?? '' ) );
+	if ( ! is_multisite() && in_array( $file, [ 'wp-signup.php', 'wp-activate.php' ], true ) ) {
+		status_header( 404 );
+		nocache_headers();
+		exit;
+	}
+} );
+```
 
 **! No CAPTCHA, or the CAPTCHA does not block.** Use a CAPTCHA plugin that protects the login address you actually use: ALTCHA (no cookies, no third parties) or Cloudflare Turnstile are good choices. If you moved the login, check the plugin's option for custom login pages, then run the script's CAPTCHA test again.
 

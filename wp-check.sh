@@ -5,7 +5,7 @@
 # CAPTCHA test with a made-up user). Use it on your own sites.
 # Salvatore Noschese — https://github.com/SalvatoreNoschese/wp-check.sh — GPLv3
 
-WPC_VER="1.5"
+WPC_VER="1.6"
 UPDATE_URL="https://raw.githubusercontent.com/SalvatoreNoschese/wp-check.sh/main/wp-check.sh"
 UA="Mozilla/5.0 (X11; Linux x86_64; rv:140.0) Gecko/20100101 Firefox/140.0"
 ok=0; ko=0; warn=0; unv=0
@@ -103,6 +103,8 @@ shield_hit() { SHN="$1"; [[ " $SHSEEN " == *" $1 "* ]] || SHSEEN="${SHSEEN:+$SHS
 # shield FILE: the body in FILE, the headers of the last code or probe in $TMPH.
 shield() { shield_txt "$(head -c 20000 "$1" 2>/dev/null)" "$(cat "$TMPH" 2>/dev/null)"; }
 has_form() { grep -q 'name="log"' "$TMP" && grep -q 'name="pwd"' "$TMP"; }
+# any_form: any of wp-login.php's forms (login, registration, lost password): wherever one answers, the login is.
+any_form() { has_form || grep -qE 'id="(registerform|lostpasswordform)"' "$TMP"; }
 # is_html TEXT: true when TEXT is a web page (first non-empty line opens an HTML document).
 is_html() { grep -m1 -v '^[[:space:]]*$' <<<"$1" | grep -qiE '^[[:space:]]*(.{0,3})<(!doctype html|html[[:space:]>])'; }
 # wp_file NAME: true when the body in $TMPB is WordPress's own readme.html or license.txt, not another page.
@@ -219,7 +221,7 @@ check_site() {
 	P=""; [[ "$S" == */* ]] && P="/${S#*/}"; S="${S%%/*}"
 	while [[ "$P" == */ ]]; do P="${P%/}"; done
 	[[ -z "$S" ]] && { t "Nessun sito indicato." "No site given."; echo; return 2; }
-	LOGIN=""; HIDDEN="/•••"; SKIP=0; SKIPPED=""
+	LOGIN=""; HIDDEN="/$(t "[nascosto]" "[hidden]")"; SKIP=0; SKIPPED=""
 
 	B="https://$S$P"
 	printf '%s==%s %s%s%s\n' "$D" "$N" "$BD" "$B" "$N"
@@ -261,7 +263,7 @@ check_site() {
 	# Every answer showing the login form is either: standard (exactly /wp-login.php), "revealed" (a redirect
 	# leads to another address: the custom login found without knowing it) or "bypassed" (the form shows up
 	# on an address that should be blocked, e.g. /wp-login.php/x or /wp-admin/x).
-	OLD=(wp-login.php wp-login.php/x "wp-login.php?action=lostpassword" "wp-login.php?action=register" wp-admin/ wp-admin/index.php wp-admin/index.php/x wp-admin/x wp-admin/options.php login admin dashboard)
+	OLD=(wp-login.php wp-login.php/x "wp-login.php?action=lostpassword" "wp-login.php?action=register" wp-signup.php wp-activate.php wp-admin/install.php wp-admin/ wp-admin/index.php wp-admin/index.php/x wp-admin/x wp-admin/options.php login admin dashboard)
 	RES=(); FORM=()   # same index as OLD (plain arrays: works with macOS bash 3 too)
 	STD=0; AUTO=""
 	for i in "${!OLD[@]}"; do
@@ -269,7 +271,15 @@ check_site() {
 		u="${OLD[$i]}"; r=$(probe "$B/$u"); RES[i]="$r"; FORM[i]=0
 		# wp-login.php behind a bot check: no form to see, which does not mean the login was moved.
 		[[ "$u" == wp-login.php ]] && ! has_form && shield "$TMP" && { LSHIELD=1; LSHN="$SHN"; break; }
-		has_form || continue
+		# wp-admin/install.php needs no login and, on an installed site, shows a "Log In" link built by WordPress:
+		# hide-login plugins rewrite it to the new address. Not a redirect, so the link is opened in its place.
+		if [[ "$u" == wp-admin/install.php ]] && ! any_form; then
+			lk=$(grep -oE '<p class="step"><a href="[^"]+"' "$TMP" | head -1); lk="${lk##*href=\"}"; lk="${lk%\"}"; lk="${lk//&amp;/&}"
+			[[ "$lk" == "$B"/* ]] && { r=$(probe "$lk"); RES[i]="$r"; }   # same site only
+		fi
+		# Not only the login form: wp-signup.php and wp-activate.php redirect to the registration page, which
+		# hide-login plugins move to the new address, and with registration open that page shows its own form.
+		any_form || continue
 		FORM[i]=1
 		fp="${r#* }"; fp="${fp#"$B"}"; fp="${fp%%\?*}"; fp="${fp%/}"
 		[[ "$u" == wp-login.php && "$fp" == /wp-login.php ]] && { STD=1; break; }
@@ -285,12 +295,16 @@ check_site() {
 		echo
 		echo "  $(t "wp-login.php è dietro la verifica anti-bot di $SHN: uno script non vede il form, quindi il login non si può controllare." "wp-login.php is behind the $SHN bot check: a script cannot see the form, so the login cannot be checked.")"
 		SKIP=1
+	elif [[ -n "$AUTO" ]]; then
+		# Found by itself: said here, where the address would otherwise be asked; the problem is under Login.
+		echo
+		info "$(t "wp-login.php non mostra il form di accesso, ma il login personalizzato è stato trovato da solo: non serve scriverlo (dettagli in Accesso e XML-RPC)." "wp-login.php does not show the login form, but the custom login was found by itself: no need to type it (details under Login and XML-RPC).")"
 	elif (( ! STD )) && [[ -z "$AUTO" ]]; then
 		echo
 		echo "  $(t "wp-login.php non mostra il form di accesso: il login è stato spostato a un indirizzo personalizzato." "wp-login.php does not show the login form: the login has been moved to a custom address.")"
 		echo "  $(t "Per controllare che sia davvero nascosto serve quell'indirizzo (mai mostrato)." "To check it is really hidden, that address is needed (never shown).")"
 		while :; do
-			read -r -s -p "  $(t "Indirizzo di login" "Login address"): " LOGIN || { echo; SKIP=1; LOGIN=""; break; }
+			read -r -s -p "  $(t "Indirizzo di login (nascosto mentre scrivi, poi Invio)" "Login address (hidden as you type, then Enter)"): " LOGIN || { echo; SKIP=1; LOGIN=""; break; }
 			LOGIN="${LOGIN// /}"; LOGIN="${LOGIN#"$B"}"; LOGIN="${LOGIN#"$S$P"}"; LOGIN="${LOGIN#"$S"}"; LOGIN="${LOGIN%/}"
 				# Typed with the subfolder (/blog/secret): keep the part after it, the subfolder is already in $B.
 				[[ -n "$P" && "$LOGIN" == "$P"/* ]] && LOGIN="${LOGIN#"$P"}"
@@ -359,7 +373,7 @@ check_site() {
 
 	sec "$(t "File che non devono essere scaricabili" "Files that must not be downloadable")"
 	mark
-	for f in wp-config.php wp-config.php.bak wp-config.php~ wp-config-sample.php .htaccess .htpasswd .env .git/config error_log wp-content/debug.log debug.log; do
+	for f in wp-config.php wp-config.php.bak wp-config.php~ wp-config.php.save wp-config.php.old wp-config.php.orig wp-config.php.txt .wp-config.php.swp wp-config-sample.php .htaccess .htpasswd .env .env.bak .env.backup .env.old .env.save .env.local .env.production .env~ .git/config error_log wp-content/debug.log debug.log; do
 		prog "$(t "Controllo" "Checking") $f…"
 		c=$(code "$B/$f")
 		if [[ "$c" != 200 ]] && shield "$TMPB"; then
@@ -415,19 +429,26 @@ check_site() {
 		for i in "${!RES[@]}"; do (( FORM[i] )) && fail "/${OLD[$i]} $(t "mostra il login" "shows the login") (${RES[$i]})"; done
 		skipped "$(t "controlli sul login nascosto (indirizzo non indicato)" "hidden login checks (address not given)")"
 	else
-		if [[ -n "$LOGIN" ]]; then
-			# A typed address was already confirmed above; only the case where it turned up by itself is left.
-			[[ -n "$AUTO" ]] && fail "$(t "Login personalizzato trovato senza conoscerlo: $AUTO porta a" "Custom login found without knowing it: $AUTO leads to") $HIDDEN"
-		fi
 		# Old addresses and variants: any answer is fine (403, 404, redirect…) as long as it does not show
 		# the login form and does not lead to the custom login.
-		bad=0
+		# Found by itself: one problem, with every address that reveals it on its own line under the title.
+		bad=0; rev=()
 		for i in "${!RES[@]}"; do
 			u="${OLD[$i]}"; r="${RES[$i]}"
 			if (( FORM[i] )) || [[ -n "$LOGIN" && "${r#* }" == *"$LOGIN"* ]]; then
-				fail "/$u $(t "mostra il login" "shows the login") ($(mask "${r%% *} ${r#* }"))"; bad=$((bad+1))
+				bad=$((bad+1))
+				# Answered at its own address: it shows the login. Redirected elsewhere: it leads to it.
+				fp="${r#* }"; fp="${fp#"$B"}"; fp="${fp%%\?*}"; fp="${fp%/}"; o="/${u%%\?*}"; o="${o%/}"
+				if [[ "$fp" == "$o" ]]; then v=$(t "mostra il login" "shows the login"); else v=$(t "porta al login" "leads to the login"); fi
+				v="/$u $v ($(mask "${r%% *} ${r#* }"))"
+				if [[ -n "$AUTO" ]]; then rev+=("$v"); else fail "$v"; fi
 			fi
 		done
+		if [[ -n "$AUTO" ]]; then
+			v="$(t "Login personalizzato trovato senza conoscerlo:" "Custom login found without knowing it:")"
+			for x in "${rev[@]}"; do v+=$'\n'"      $x"; done
+			fail "$v"
+		fi
 		lbad=$bad
 		# Links to the login in the site: in the HTML (home and 404 page, which carry the theme header and footer)
 		# and following internal links like a crawler would. One hidden link in the theme is enough to reveal it.
