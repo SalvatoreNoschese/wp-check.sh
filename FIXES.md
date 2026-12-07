@@ -216,9 +216,10 @@ add_filter( 'rest_endpoints', static function ( $endpoints ) {
 	return $endpoints;
 } );
 
-// ?author=1: a 404 instead of the author page.
+// ?author=1: a 404 instead of the author page. Only "author" counts (/author/name/ sets author_name alone):
+// a condition such as "and author_name not set" lets ?author=1&author_name= through.
 add_filter( 'request', static function ( $vars ) {
-	if ( ! is_admin() && isset( $vars['author'] ) && ! isset( $vars['author_name'] ) && ! is_user_logged_in() ) {
+	if ( ! is_admin() && ! empty( $vars['author'] ) && ! is_user_logged_in() ) {
 		return [ 'error' => '404' ];
 	}
 	return $vars;

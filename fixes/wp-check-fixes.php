@@ -2,7 +2,7 @@
 /**
  * Plugin Name: wp-check fixes
  * Description: Fixes for what wp-check.sh reports that WordPress itself can fix: usernames not listable, version hidden, XML-RPC off, security headers on pages.
- * Version:     1.0.0
+ * Version:     1.0.1
  * Author:      Salvatore Noschese
  * License:     GPLv3
  *
@@ -43,8 +43,10 @@ if ( WPCF_USERS ) {
 		}
 		return $endpoints;
 	} );
+	// Only "author" counts: /author/name/ sets author_name alone, so it is never touched. A condition on
+	// author_name ("and author_name not set") let ?author=1&author_name= through to /author/name/.
 	add_filter( 'request', static function ( $vars ) {
-		if ( ! is_admin() && isset( $vars['author'] ) && ! isset( $vars['author_name'] ) && ! is_user_logged_in() ) {
+		if ( ! is_admin() && ! empty( $vars['author'] ) && ! is_user_logged_in() ) {
 			return [ 'error' => '404' ];
 		}
 		return $vars;

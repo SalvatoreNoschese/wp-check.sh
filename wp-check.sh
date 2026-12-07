@@ -5,7 +5,7 @@
 # CAPTCHA test with a made-up user). Use it on your own sites.
 # Salvatore Noschese — https://github.com/SalvatoreNoschese/wp-check.sh — GPLv3
 
-WPC_VER="1.6"
+WPC_VER="1.7"
 UPDATE_URL="https://raw.githubusercontent.com/SalvatoreNoschese/wp-check.sh/main/wp-check.sh"
 UA="Mozilla/5.0 (X11; Linux x86_64; rv:140.0) Gecko/20100101 Firefox/140.0"
 ok=0; ko=0; warn=0; unv=0
@@ -63,7 +63,6 @@ mark() { n0=$((ko+warn)); }
 how()  { (( ko + warn > n0 )) && printf '    %s→ %s%s\n' "$D" "$1" "$N"; return 0; }
 # code: status only; body and headers are kept in $TMPB/$TMPH, so shield can tell who answered.
 code() { curl -s -o "$TMPB" -D "$TMPH" -A "$UA" --max-time 15 -w "%{http_code}" "$@"; }
-loc()  { curl -s -o /dev/null -A "$UA" --max-time 15 -w "%{redirect_url}" "$@"; }
 get()  { curl -s -L -A "$UA" --max-time 15 "$@"; }
 TMP=$(mktemp) && TMPB=$(mktemp) && TMPH=$(mktemp) || exit 2; trap 'rm -f "$TMP" "$TMPB" "$TMPH"' EXIT
 # probe URL: follows redirects, saves the page in $TMP (headers in $TMPH), prints "code final-url".
@@ -121,6 +120,14 @@ is_admin_list() { grep -qxE 'admin|administrator' <<<"$1"; }
 # mname NAME: a username masked (ad•••, a••• when very short): seen, not handed out in a screenshot.
 # "admin" stays in clear: it is the default every bot already tries, and it is reported by name anyway.
 mname() { if is_admin "$1"; then printf '%s' "$1"; elif (( ${#1} <= 3 )); then printf '%s•••' "${1:0:1}"; else printf '%s•••' "${1:0:2}"; fi; }
+# author_class FILE: the author slug from the <body> class of an author page ("archive author author-name
+# author-2"), empty on any other page. The numeric class and author-paged-N are skipped.
+author_class() {
+	local cl
+	cl=$(head -c 300000 "$1" | tr '\n\t' '  ' | grep -oiE '<body[^>]*>' | head -1 | grep -oiE 'class="[^"]*"' | head -1 | cut -d'"' -f2 | tr ' ' '\n')
+	grep -qx author <<<"$cl" || return 0
+	grep -E '^author-.' <<<"$cl" | grep -vE '^author-([0-9]+|paged-[0-9]+)$' | head -1 | sed 's/^author-//'
+}
 mask() { [[ -n "$LOGIN" ]] && printf '%s' "${1//$LOGIN/$HIDDEN}" || printf '%s' "$1"; }
 
 # --- Requirements ---
@@ -520,7 +527,7 @@ check_site() {
 	# Usernames are public, but half of a login: they are shown masked (ad•••), so a screenshot does not hand
 	# them out. The site owner sees them all at the address of the API. "admin" is reported apart: masked,
 	# it would hide the worst case.
-	ADM=0; APIOPEN=""
+	ADM=0; ABY=0; APIOPEN=""
 	# The first 3 by ID (ID 1 is almost always the account made at install, the main admin) and the total
 	# from X-WP-Total, so a site with 1000 users is one line. Roles are not visible without logging in.
 	# If the site rejects the parameters, the plain request is tried.
@@ -550,12 +557,27 @@ check_site() {
 	if [[ -z "$aid" ]]; then
 		clr; skipped "$(t "?author= (nessun ID di autore trovato: API degli articoli chiusa o nessun articolo)" "?author= (no author ID found: posts API closed or no posts)")"
 	else
-		c=$(code "$B/?author=$aid"); l=$(loc "$B/?author=$aid")
-		if [[ "$c" != 200 && "$c" != 30* ]] && shield "$TMPB"; then unk "?author=$aid ($c)"
-		elif [[ "$l" == */author/* ]]; then
-			x="${l#*/author/}"; x="${x%%/*}"; is_admin "$x" && ADM=1
-			fail "?author=$aid $(t "rivela il nome" "reveals the name"): …/author/$(mname "$x")"
-		else pass "?author=$aid $(t "(autore dell'ultimo articolo) non rivela il nome" "(author of the latest post) does not reveal the name") ($c)"; fi
+		# A block that lets one spelling through is no block, so the same ID is also asked with author_name
+		# empty or a space: blocks written as "author set and author_name not set" let those pass, and WordPress
+		# then redirects to /author/name/. The name comes from the redirect or, on a 200, from the class WordPress
+		# puts on the <body> of an author page (author-name), there even when the redirect is turned off.
+		rq=""; ax=""; c0=""; sq=""
+		for q in "author=$aid" "author=$aid&author_name=" "author=$aid&author_name=%20"; do
+			r=$(curl -s -o "$TMPB" -D "$TMPH" -A "$UA" --max-time 15 -w "%{http_code} %{redirect_url}" "$B/?$q")
+			c="${r%% *}"; l="${r#* }"; [[ -n "$c0" ]] || c0="$c"
+			if [[ "$c" != 200 && "$c" != 30* ]] && shield "$TMPB"; then sq="$q ($c)"; break; fi
+			if [[ "$l" == */author/* ]]; then ax="${l#*/author/}"; ax="${ax%%[/?#]*}"
+			elif [[ "$c" == 200 ]]; then ax=$(author_class "$TMPB"); fi
+			[[ -n "$ax" ]] && { rq="$q"; break; }
+		done
+		[[ -n "$ax" ]] && is_admin "$ax" && ADM=1
+		if [[ -n "$sq" ]]; then unk "?$sq"
+		elif [[ "$rq" == "author=$aid" ]]; then
+			fail "?author=$aid $(t "rivela il nome" "reveals the name"): …/author/$(mname "$ax")"
+		elif [[ -n "$rq" ]]; then
+			ABY=1
+			fail "?author=$aid $(t "è bloccato, ma" "is blocked, but") ?$rq $(t "lo aggira e rivela il nome" "gets around it and reveals the name"): …/author/$(mname "$ax")"
+		else pass "?author=$aid $(t "(autore dell'ultimo articolo) non rivela il nome, nemmeno con author_name vuoto" "(author of the latest post) does not reveal the name, not even with author_name empty") ($c0)"; fi
 	fi
 	# oEmbed answers only for a single post or page: the home works only when it is a static page. So the
 	# latest post in the feed is asked (the home when the feed has none): nearly every site has one.
@@ -598,8 +620,9 @@ check_site() {
 	(( ADM )) && fail "$(t "C'è un utente \"admin\": è il primo nome che i bot provano" "There is a user named \"admin\": the first name bots try")"
 	nc=""; (( NOCAP )) && nc=" $(t "Il login non ha CAPTCHA: un bot può provare password su questi nomi." "The login has no CAPTCHA: a bot can try passwords on these names.")"
 	nsm=""; [[ -n "$sms" ]] && nsm=" $(t "Sitemap degli autori: in Yoast o Rank Math si spegne dalle impostazioni, senza plugin SEO con il filtro wp_sitemaps_add_provider." "Author sitemap: in Yoast or Rank Math turn it off in the settings, without an SEO plugin with the wp_sitemaps_add_provider filter.")"
+	nby=""; (( ABY )) && nby=" $(t "Il blocco di ?author= non deve dipendere da author_name: basta che ?author= ci sia (FIXES.md, Nomi utente)." "The ?author= block must not depend on author_name: ?author= being there is enough (FIXES.md, Usernames).")"
 	na=""; (( ADM )) && na=" $(t "Per \"admin\": crea un nuovo amministratore con un altro nome e cancella il vecchio, attribuendo i contenuti al nuovo." "For \"admin\": create a new administrator with another name and delete the old one, giving its content to the new one.")"
-	how "$(t "Limita l'API degli utenti a chi ha fatto l'accesso e reindirizza ?author= alla home (plugin di sicurezza o poche righe di codice). I nomi completi li vedi tu all'indirizzo dell'API." "Restrict the users API to logged-in users and redirect ?author= to the home page (security plugin or a few lines of code). You can see the full names at the API address.")$nsm$na$nc"
+	how "$(t "Limita l'API degli utenti a chi ha fatto l'accesso e reindirizza ?author= alla home (plugin di sicurezza o poche righe di codice). I nomi completi li vedi tu all'indirizzo dell'API." "Restrict the users API to logged-in users and redirect ?author= to the home page (security plugin or a few lines of code). You can see the full names at the API address.")$nby$nsm$na$nc"
 	# oEmbed last and without advice: the public name of an author is fine, as long as it is not the login.
 	if shield_txt "$oe"; then unk "oEmbed"
 	elif [[ -n "$xo" ]]; then hint "$(t "oEmbed mostra l'autore $ow" "oEmbed shows the author $ow"): …/author/$(mname "$xo") ($(t "nome pubblico: controlla che non sia quello di accesso" "public name: make sure it is not the login name"))"
